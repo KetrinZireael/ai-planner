@@ -5,8 +5,38 @@ namespace App\AI\Tools;
 class ToolDispatcher
 {
     /**
+     * Повертає JSON Schema всіх інструментів для передачі в API.
+     */
+    public function getToolSchemas(): array
+    {
+        return [
+            [
+                'name'         => 'getCurrentDate',
+                'description'  => 'Повертає поточну дату у форматі YYYY-MM-DD.',
+                'input_schema' => [
+                    'type'       => 'object',
+                    'properties' => (object)[],
+                ],
+            ],
+            [
+                'name'         => 'calculate',
+                'description'  => 'Обчислює математичний вираз. Приклад: "2 + 2", "100 * 365".',
+                'input_schema' => [
+                    'type'       => 'object',
+                    'properties' => [
+                        'expression' => [
+                            'type'        => 'string',
+                            'description' => 'Математичний вираз для обчислення.',
+                        ],
+                    ],
+                    'required' => ['expression'],
+                ],
+            ],
+        ];
+    }
+
+    /**
      * Викликає потрібний інструмент по імені від Claude.
-     * Повертає результат як рядок.
      */
     public function dispatch(string $toolName, array $input): string
     {
@@ -19,7 +49,7 @@ class ToolDispatcher
 
     private function getCurrentDate(): string
     {
-        return now()->format('Y-m-d'); // 2026-03-31
+        return now()->format('Y-m-d');
     }
 
     private function calculate(string $expression): string

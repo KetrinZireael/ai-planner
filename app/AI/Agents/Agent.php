@@ -11,12 +11,11 @@ use Illuminate\Support\Facades\Log;
 abstract class Agent
 {
     protected Client $client;
-    protected int $maxIterations = 10;
+    protected int $maxIterations;
+    protected int $maxTokens;
 
-    // Кожен агент визначає свій system prompt
     abstract protected function systemPrompt(): string;
 
-    // Кожен агент визначає свої інструменти (можна порожній масив)
     protected function tools(): array
     {
         return [];
@@ -26,31 +25,29 @@ abstract class Agent
         protected ToolDispatcher      $dispatcher,
         protected AgentResponseParser $parser,
     ) {
-        $this->client = new Client(
-            apiKey: config('anthropic.api_key'),
-        );
+        $this->client        = new Client(apiKey: config('anthropic.api_key'));
+        $this->maxIterations = config('agents.max_iterations', 10);
+        $this->maxTokens     = config('agents.max_tokens', 2048);
     }
 
-    /**
-     * Основний agentic loop — однаковий для всіх агентів.
-     */
     protected function runLoop(string $prompt): AgentResponseDTO
     {
         $messages  = [['role' => 'user', 'content' => $prompt]];
         $iteration = 0;
         $tools     = $this->tools();
+        $agentName = class_basename($this);
 
-        Log::info('[' . class_basename($this) . '] Старт', ['prompt' => $prompt]);
+        Log::info("[{$agentName}] Старт", ['prompt' => $prompt]);
 
         while ($iteration < $this->maxIterations) {
             $iteration++;
 
-            Log::info('[' . class_basename($this) . "] Ітерація {$iteration}");
+            Log::info("[{$agentName}] Ітерація {$iteration}");
 
             $params = [
-                'maxTokens' => 2048,
+                'maxTokens' => $this->maxTokens,
                 'messages'  => $messages,
-                'model'     => config('anthropic.default_model'),
+                'model'     => config('agents.default_model'),
                 'system'    => $this->systemPrompt(),
             ];
 
@@ -60,7 +57,7 @@ abstract class Agent
 
             $response = $this->client->messages->create(...$params);
 
-            Log::info('[' . class_basename($this) . '] Відповідь', [
+            Log::info("[{$agentName}] Відповідь", [
                 'stop_reason'   => $response->stopReason,
                 'input_tokens'  => $response->usage->inputTokens,
                 'output_tokens' => $response->usage->outputTokens,
@@ -72,15 +69,13 @@ abstract class Agent
                             ->first()
                             ?->text ?? '';
 
-                Log::info('[' . class_basename($this) . '] Завершено', [
-                    'iterations' => $iteration,
-                ]);
+                Log::info("[{$agentName}] Завершено", ['iterations' => $iteration]);
 
                 return $this->parser->parse($text);
             }
 
             if ($response->stopReason === 'tool_use') {
-                $messages = $this->processToolUse($messages, $response);
+                $messages = $this->processToolUse($messages, $response, $agentName);
                 continue;
             }
 
@@ -91,20 +86,17 @@ abstract class Agent
             answer: '',
             steps:  [],
             status: 'error',
-            error:  class_basename($this) . ' не зміг завершити задачу за ' . $this->maxIterations . ' кроків.',
+            error:  "{$agentName} не зміг завершити задачу за {$this->maxIterations} кроків.",
         );
     }
 
-    private function processToolUse(array $messages, mixed $response): array
+    private function processToolUse(array $messages, mixed $response, string $agentName): array
     {
         $assistantContent = [];
 
         foreach ($response->content as $block) {
             if ($block->type === 'text' && !empty($block->text)) {
-                $assistantContent[] = [
-                    'type' => 'text',
-                    'text' => $block->text,
-                ];
+                $assistantContent[] = ['type' => 'text', 'text' => $block->text];
             } elseif ($block->type === 'tool_use') {
                 $assistantContent[] = [
                     'type'  => 'tool_use',
@@ -122,7 +114,7 @@ abstract class Agent
         foreach ($response->content as $block) {
             if ($block->type !== 'tool_use') continue;
 
-            Log::info('[' . class_basename($this) . '] Виклик інструменту', [
+            Log::info("[{$agentName}] Виклик інструменту", [
                 'tool'  => $block->name,
                 'input' => $block->input,
             ]);

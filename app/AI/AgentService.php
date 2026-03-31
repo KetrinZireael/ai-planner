@@ -3,6 +3,7 @@
 namespace App\AI;
 
 use Anthropic\Client;
+use App\AI\DTOs\AgentResponseDTO;
 use App\AI\Tools\ToolDispatcher;
 use Illuminate\Support\Facades\Log;
 
@@ -11,18 +12,34 @@ class AgentService
     private Client $client;
     private int $maxIterations = 10;
 
-    public function __construct(private ToolDispatcher $dispatcher)
+    // System prompt який змушує Claude завжди повертати валідний JSON
+    private string $jsonSystemPrompt = <<<PROMPT
+    Ти — AI асистент. Завжди відповідай ТІЛЬКИ валідним JSON у такому форматі:
     {
+        "answer": "твоя відповідь тут",
+        "steps": ["крок 1", "крок 2"],
+        "status": "success"
+    }
+    Якщо сталась помилка:
+    {
+        "answer": "",
+        "steps": [],
+        "status": "error",
+        "error": "опис помилки"
+    }
+    Ніякого тексту поза JSON. Ніяких ```json блоків. Тільки чистий JSON.
+    PROMPT;
+
+    public function __construct(
+        private ToolDispatcher     $dispatcher,
+        private AgentResponseParser $parser,
+    ) {
         $this->client = new Client(
             apiKey: config('anthropic.api_key'),
         );
     }
 
-    /**
-     * Запускає agentic loop з інструментами.
-     * Claude думає стільки кроків скільки треба — поки не дасть фінальну відповідь.
-     */
-    public function run(string $prompt, array $tools = [], string $system = ''): string
+    public function run(string $prompt, array $tools = []): AgentResponseDTO
     {
         $messages  = [['role' => 'user', 'content' => $prompt]];
         $iteration = 0;
@@ -34,19 +51,15 @@ class AgentService
 
             Log::info("[Agent] Ітерація {$iteration}");
 
-            // Збираємо параметри запиту
             $params = [
                 'maxTokens' => 2048,
                 'messages'  => $messages,
                 'model'     => config('anthropic.default_model'),
+                'system'    => $this->jsonSystemPrompt,
             ];
 
             if (!empty($tools)) {
                 $params['tools'] = $tools;
-            }
-
-            if (!empty($system)) {
-                $params['system'] = $system;
             }
 
             $response = $this->client->messages->create(...$params);
@@ -57,7 +70,6 @@ class AgentService
                 'output_tokens' => $response->usage->outputTokens,
             ]);
 
-            // Claude закінчив — повертаємо відповідь
             if ($response->stopReason === 'end_turn') {
                 $text = collect($response->content)
                             ->where('type', 'text')
@@ -66,28 +78,25 @@ class AgentService
 
                 Log::info('[Agent] Завершено', ['iterations' => $iteration]);
 
-                return $text;
+                return $this->parser->parse($text);
             }
 
-            // Claude хоче викликати інструменти
             if ($response->stopReason === 'tool_use') {
                 $messages = $this->processToolUse($messages, $response);
                 continue;
             }
 
-            // Щось інше — виходимо
             break;
         }
 
-        Log::warning('[Agent] Досягнуто maxIterations', ['max' => $this->maxIterations]);
-
-        return 'Агент не зміг завершити задачу за ' . $this->maxIterations . ' кроків.';
+        return new AgentResponseDTO(
+            answer: '',
+            steps:  [],
+            status: 'error',
+            error:  'Агент не зміг завершити задачу за ' . $this->maxIterations . ' кроків.',
+        );
     }
 
-    /**
-     * Обробляє один крок tool_use:
-     * додає відповідь Claude + результати інструментів в messages.
-     */
     private function processToolUse(array $messages, mixed $response): array
     {
         $assistantContent = [];
@@ -134,7 +143,6 @@ class AgentService
             ];
         }
 
-        // Додаємо тільки якщо є результати
         if (!empty($toolResults)) {
             $messages[] = ['role' => 'user', 'content' => $toolResults];
         }
